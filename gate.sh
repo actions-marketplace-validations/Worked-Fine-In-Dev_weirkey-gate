@@ -62,9 +62,28 @@ py="$venv/bin/python"
 [[ -x "$py" ]] || py="$venv/Scripts/python.exe"
 
 out="$RUNNER_TEMP/weirkey-gate-$$.json"
+# The CLI's messages and the scope printed below hold caller text, so the runner must not act on
+# workflow commands in them (e.g. a `##[stop-commands]` that hides later masking). Pause commands
+# under a fresh random token, which the caller cannot know in advance, until this script exits.
+# The runner reads stderr and stdout separately and can reorder them, so stderr joins stdout here.
+exec 2>&1
+resume=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+[[ "$resume" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::could not read /dev/urandom"; exit 1; }
+echo "::stop-commands::$resume"
+trap 'echo "::$resume::"' EXIT
 # Cancelling a job signals this script, not its children, so pass the signal on: `weirkey gate`
 # then cancels the request. Keep waiting until it has exited.
-"$py" -P -m weirkey "${args[@]}" >"$out" &
+# Plain http:// is allowed only because it stays on this machine, but the CLI's HTTP client would
+# still send it, token included, through HTTP_PROXY or ALL_PROXY. So for http:// the CLI gets no
+# proxy; NO_PROXY=* also stops Python falling back to the Windows or macOS system proxy settings.
+# The install above keeps the job's proxy, and so does an https:// api-url.
+(
+  if [[ "$api_url" == http://* ]]; then
+    unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy
+    export NO_PROXY='*' no_proxy='*'
+  fi
+  exec "$py" -P -m weirkey "${args[@]}"
+) >"$out" &
 pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null || true' INT TERM
 code=0
